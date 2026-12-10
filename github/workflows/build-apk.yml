@@ -1,0 +1,424 @@
+name: Build Kiosk APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android Project
+        run: |
+          mkdir -p app/src/main/java/com/kiosk/manager
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "KioskManager"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.kiosk.manager"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.kiosk.manager"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="true"
+                  android:label="مسير مخزن الكشك"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/kiosk/manager/MainActivity.kt
+          package com.kiosk.manager
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.Add
+          import androidx.compose.material.icons.filled.Receipt
+          import androidx.compose.material.icons.filled.ShoppingCart
+          import androidx.compose.material.icons.filled.Store
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.KeyboardType
+          import androidx.compose.ui.unit.LayoutDirection
+          import androidx.compose.ui.unit.dp
+
+          data class CatalogProduct(
+              val id: Long,
+              val name: String,
+              val qty: Int,
+              val unitPrice: Double,
+              val selected: Boolean = true
+          ) {
+              val boxPrice: Double get() = qty * unitPrice
+          }
+
+          data class InvoiceItem(
+              val id: Long,
+              val name: String,
+              val boughtQty: Int,
+              val unitPrice: Double,
+              val soldQty: Int = 0
+          ) {
+              val remainingQty: Int get() = (boughtQty - soldQty).coerceAtLeast(0)
+              val boughtTotal: Double get() = boughtQty * unitPrice
+              val soldTotal: Double get() = soldQty * unitPrice
+              val remainingTotal: Double get() = remainingQty * unitPrice
+          }
+
+          data class PurchaseInvoice(
+              val number: Int,
+              val items: List<InvoiceItem>
+          ) {
+              val totalPurchase: Double get() = items.sumOf { it.boughtTotal }
+              val totalSales: Double get() = items.sumOf { it.soldTotal }
+              val totalRemaining: Double get() = items.sumOf { it.remainingTotal }
+          }
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme {
+                          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                              KioskManagerApp()
+                          }
+                      }
+                  }
+              }
+          }
+
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun KioskManagerApp() {
+              var selectedTab by remember { mutableIntStateOf(0) }
+              val catalog = remember {
+                  mutableStateListOf(
+                      CatalogProduct(1L, "مشروب غازي 33cl", 24, 65.0, true),
+                      CatalogProduct(2L, "ماء معدني 0.5 لتر", 12, 25.0, true)
+                  )
+              }
+              val invoices = remember {
+                  mutableStateListOf(
+                      PurchaseInvoice(
+                          number = 1,
+                          items = listOf(
+                              InvoiceItem(101L, "مشروب غازي 33cl", 24, 65.0, 10),
+                              InvoiceItem(102L, "ماء معدني 0.5 لتر", 12, 25.0, 5)
+                          )
+                      )
+                  )
+              }
+
+              Scaffold(
+                  topBar = {
+                      TopAppBar(
+                          title = { Text("مسير مخزن الكشك", fontWeight = FontWeight.Bold) },
+                          navigationIcon = {
+                              Icon(Icons.Default.Store, contentDescription = null, modifier = Modifier.padding(horizontal = 12.dp))
+                          }
+                      )
+                  },
+                  bottomBar = {
+                      NavigationBar {
+                          NavigationBarItem(
+                              selected = selectedTab == 0,
+                              onClick = { selectedTab = 0 },
+                              icon = { Icon(Icons.Default.ShoppingCart, contentDescription = null) },
+                              label = { Text("المشتريات والفاتورة") }
+                          )
+                          NavigationBarItem(
+                              selected = selectedTab == 1,
+                              onClick = { selectedTab = 1 },
+                              icon = { Icon(Icons.Default.Receipt, contentDescription = null) },
+                              label = { Text("المبيعات والباقي") }
+                          )
+                      }
+                  }
+              ) { padding ->
+                  Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+                      if (selectedTab == 0) {
+                          PurchasesAndInvoiceScreen(
+                              catalog = catalog,
+                              nextInvoiceNumber = invoices.size + 1,
+                              onAddProduct = { name, qty, price ->
+                                  catalog.add(CatalogProduct(System.currentTimeMillis(), name, qty, price, true))
+                              },
+                              onToggleSelect = { idx ->
+                                  catalog[idx] = catalog[idx].copy(selected = !catalog[idx].selected)
+                              },
+                              onSaveInvoice = { selectedItems ->
+                                  val newNum = invoices.size + 1
+                                  val invItems = selectedItems.mapIndexed { i, p ->
+                                      InvoiceItem(System.currentTimeMillis() + i, p.name, p.qty, p.unitPrice, 0)
+                                  }
+                                  invoices.add(PurchaseInvoice(newNum, invItems))
+                                  selectedTab = 1
+                              }
+                          )
+                      } else {
+                          SalesAndRemainingScreen(
+                              invoices = invoices,
+                              onUpdateSoldQty = { invIdx, itemIdx, newSold ->
+                                  val inv = invoices[invIdx]
+                                  val updatedItems = inv.items.toMutableList()
+                                  val item = updatedItems[itemIdx]
+                                  updatedItems[itemIdx] = item.copy(soldQty = newSold.coerceIn(0, item.boughtQty))
+                                  invoices[invIdx] = inv.copy(items = updatedItems)
+                              }
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun PurchasesAndInvoiceScreen(
+              catalog: List<CatalogProduct>,
+              nextInvoiceNumber: Int,
+              onAddProduct: (String, Int, Double) -> Unit,
+              onToggleSelect: (Int) -> Unit,
+              onSaveInvoice: (List<CatalogProduct>) -> Unit
+          ) {
+              var name by remember { mutableStateOf("") }
+              var qtyText by remember { mutableStateOf("") }
+              var priceText by remember { mutableStateOf("") }
+              var showInvoicePreview by remember { mutableStateOf(false) }
+
+              val qty = qtyText.toIntOrNull() ?: 0
+              val unitPrice = priceText.toDoubleOrNull() ?: 0.0
+              val boxPrice = qty * unitPrice
+
+              LazyColumn(
+                  modifier = Modifier.fillMaxSize().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(12.dp)
+              ) {
+                  item {
+                      Card(modifier = Modifier.fillMaxWidth()) {
+                          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Text("إدخال منتج / مشتريات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                              OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم المنتج") }, modifier = Modifier.fillMaxWidth())
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  OutlinedTextField(
+                                      value = qtyText,
+                                      onValueChange = { qtyText = it },
+                                      label = { Text("الكمية") },
+                                      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                      modifier = Modifier.weight(1f)
+                                  )
+                                  OutlinedTextField(
+                                      value = priceText,
+                                      onValueChange = { priceText = it },
+                                      label = { Text("سعر الوحدة") },
+                                      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                      modifier = Modifier.weight(1f)
+                                  )
+                              }
+                              Text("سعر العلبة كاملة: $boxPrice دج", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                              Button(
+                                  onClick = {
+                                      if (name.isNotBlank() && qty > 0) {
+                                          onAddProduct(name.trim(), qty, unitPrice)
+                                          name = ""; qtyText = ""; priceText = ""
+                                      }
+                                  },
+                                  modifier = Modifier.fillMaxWidth()
+                              ) {
+                                  Icon(Icons.Default.Add, contentDescription = null)
+                                  Spacer(Modifier.width(6.dp))
+                                  Text("إضافة إلى المشتريات")
+                              }
+                          }
+                      }
+                  }
+
+                  item {
+                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                          Text("المنتجات المدخلة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                          Button(onClick = { showInvoicePreview = !showInvoicePreview }) {
+                              Text("فاتورة")
+                          }
+                      }
+                  }
+
+                  items(catalog.indices.toList()) { idx ->
+                      val p = catalog[idx]
+                      Card(onClick = { onToggleSelect(idx) }, modifier = Modifier.fillMaxWidth()) {
+                          Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                              Checkbox(checked = p.selected, onCheckedChange = { onToggleSelect(idx) })
+                              Column(modifier = Modifier.weight(1f)) {
+                                  Text(p.name, fontWeight = FontWeight.Bold)
+                                  Text("الكمية: ${p.qty} × ${p.unitPrice} دج")
+                              }
+                              Text("${p.boxPrice} دج", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                          }
+                      }
+                  }
+
+                  if (showInvoicePreview) {
+                      val selected = catalog.filter { it.selected }
+                      val grandTotal = selected.sumOf { it.boxPrice }
+                      item {
+                          Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                              Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  Text("فاتورة المشتريات رقم $nextInvoiceNumber", fontWeight = FontWeight.Bold)
+                                  selected.forEach {
+                                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                          Text("${it.name} (${it.qty} × ${it.unitPrice})")
+                                          Text("${it.boxPrice} دج", fontWeight = FontWeight.Bold)
+                                      }
+                                  }
+                                  HorizontalDivider()
+                                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                      Text("المجموع النهائي:", fontWeight = FontWeight.Bold)
+                                      Text("$grandTotal دج", fontWeight = FontWeight.ExtraBold)
+                                  }
+                                  Button(
+                                      onClick = {
+                                          if (selected.isNotEmpty()) {
+                                              onSaveInvoice(selected)
+                                              showInvoicePreview = false
+                                          }
+                                      },
+                                      modifier = Modifier.fillMaxWidth()
+                                  ) {
+                                      Text("حفظ الفاتورة")
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun SalesAndRemainingScreen(
+              invoices: List<PurchaseInvoice>,
+              onUpdateSoldQty: (Int, Int, Int) -> Unit
+          ) {
+              LazyColumn(
+                  modifier = Modifier.fillMaxSize().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(16.dp)
+              ) {
+                  items(invoices.indices.toList().reversed()) { invIdx ->
+                      val inv = invoices[invIdx]
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                              Column(modifier = Modifier.padding(14.dp).fillMaxWidth()) {
+                                  Text("فاتورة المشتريات رقم ${inv.number}", fontWeight = FontWeight.Bold)
+                                  Text("المجموع النهائي للمشتريات: ${inv.totalPurchase} دج")
+                              }
+                          }
+                          Card(modifier = Modifier.fillMaxWidth()) {
+                              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                  Text("فاتورة المبيعات والباقي (فاتورة ${inv.number})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                  inv.items.forEachIndexed { itemIdx, item ->
+                                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                          Column(modifier = Modifier.weight(1f)) {
+                                              Text(item.name, fontWeight = FontWeight.SemiBold)
+                                              Text("مشترى: ${item.boughtQty} | الباقي: ${item.remainingQty}")
+                                          }
+                                          Row(verticalAlignment = Alignment.CenterVertically) {
+                                              OutlinedButton(onClick = { onUpdateSoldQty(invIdx, itemIdx, item.soldQty - 1) }) { Text("-") }
+                                              Text(" ${item.soldQty} ", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp))
+                                              Button(onClick = { onUpdateSoldQty(invIdx, itemIdx, item.soldQty + 1) }) { Text("+") }
+                                          }
+                                      }
+                                  }
+                                  HorizontalDivider()
+                                  Text("إجمالي المبيعات: ${inv.totalSales} دج | قيمة الباقي: ${inv.totalRemaining} دج", fontWeight = FontWeight.Bold)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-manager-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
